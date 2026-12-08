@@ -18,15 +18,19 @@ from .dsl import PreparedSkill
 
 
 def _batch(record_count: int) -> str:
-    record = {
-        "id": "C-SYNTH",
-        "full_name": " Ada Lovelace ",
-        "email": "ADA@EXAMPLE.TEST",
-        "joined": "2025-01-02",
-        "amount": "12.50",
-        "state": "ACTIVE",
-    }
-    return json.dumps([record for _ in range(record_count)])
+    records = []
+    for index in range(record_count):
+        records.append(
+            {
+                "id": f"C-{index}",
+                "full_name": f" Ada {index} Lovelace ",
+                "email": f"ada{index}@example.test",
+                "joined": "2025-01-02",
+                "amount": str((index % 100) + 0.5),
+                "state": ("ACTIVE" if index % 2 == 0 else "new"),
+            }
+        )
+    return json.dumps(records)
 
 
 def benchmark_batch(
