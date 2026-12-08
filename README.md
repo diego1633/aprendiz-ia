@@ -159,6 +159,15 @@ docker build -t local-transform-agent .
 TRANSFORM_AGENT_TOKEN="$(openssl rand -hex 32)" docker compose up --build
 ```
 
+For persistent state, copy `.env.example` to `.env`, set a long random token,
+and use the named `transform-agent-state` Docker volume. Back up it from a
+running container:
+
+```sh
+./scripts/backup-transform-agent-state.sh /absolute/backup/directory
+docker compose restart
+```
+
 SQLite persistence and fallback-rate quarantine are implemented in
 `transform_agent/storage.py` and `transform_agent/health.py`. The JSON registry
 remains the CLI default; production deployments should adapt their process
