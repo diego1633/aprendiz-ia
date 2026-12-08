@@ -15,4 +15,4 @@ RUN mkdir -p /tmp/transform-agent && chown -R transformagent:transformagent /tmp
 USER 10001:10001
 EXPOSE 8787
 
-CMD ["python", "-m", "transform_agent", "serve", "--host", "0.0.0.0", "--port", "8787", "--registry", "/tmp/transform-agent/registry.json", "--episodes", "/tmp/transform-agent/episodes.jsonl"]
+CMD ["sh", "-c", "python3 -m transform_agent add-candidate --skill examples/customer_normalizer.v1.json --registry /tmp/transform-agent/registry.json >/dev/null 2>&1 || true; python3 -m transform_agent promote --skill-id customer-normalizer --version 1.0.0 --registry /tmp/transform-agent/registry.json >/dev/null 2>&1 || true; exec python3 -m transform_agent serve --host 0.0.0.0 --port 8787 --registry /tmp/transform-agent/registry.json --episodes /tmp/transform-agent/episodes.jsonl"]
