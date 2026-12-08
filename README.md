@@ -132,6 +132,39 @@ input, a configured local artifact, and a storage budget. It cannot download
 or load a model and remains unusable until a runtime adapter is implemented
 and an artifact is supplied locally.
 
+## Local HTTP and production deployment
+
+The server remains loopback-only unless the operator explicitly publishes it.
+It requires `TRANSFORM_AGENT_TOKEN` (at least 32 characters), bearer
+authentication, `X-Synthetic-Only: true`, and JSON/CSV input:
+
+```sh
+export TRANSFORM_AGENT_TOKEN="$(openssl rand -hex 32)"
+python -m transform_agent serve --host 127.0.0.1 --port 8787
+curl -s http://127.0.0.1:8787/health
+TRANSFORM_AGENT_TOKEN="$TRANSFORM_AGENT_TOKEN" python -m transform_agent load-test \
+  --url http://127.0.0.1:8787 \
+  --skill-id customer-normalizer \
+  --requests 100 \
+  --concurrency 10
+```
+
+The container image runs as a non-root UID, uses a read-only root filesystem,
+binds the published port only to loopback, and stores runtime state in tmpfs.
+Set the token from the shell and build/run manually; this repository does not
+start or restart Docker services:
+
+```sh
+docker build -t local-transform-agent .
+TRANSFORM_AGENT_TOKEN="$(openssl rand -hex 32)" docker compose up --build
+```
+
+SQLite persistence and fallback-rate quarantine are implemented in
+`transform_agent/storage.py` and `transform_agent/health.py`. The JSON registry
+remains the CLI default; production deployments should adapt their process
+supervision to the SQLite store and run the watchdog against persisted episode
+metadata. No payload content is written by episode logging.
+
 ## Limits
 
 This is a narrow record normalizer, not a general agent or model trainer. Skill

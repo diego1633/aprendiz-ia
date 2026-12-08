@@ -1,0 +1,14 @@
+services:
+  transform-agent:
+    build:
+      context: .
+    environment:
+      TRANSFORM_AGENT_TOKEN: ${TRANSFORM_AGENT_TOKEN:?set TRANSFORM_AGENT_TOKEN}
+    ports:
+      - "127.0.0.1:8787:8787"
+    read_only: true
+    tmpfs:
+      - /tmp/transform-agent
+    security_opt:
+      - no-new-privileges:true
+    restart: "no"
