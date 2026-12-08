@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import copy
+import hashlib
 import json
 import os
 import tempfile
@@ -24,6 +25,7 @@ from transform_agent.dsl import (
     transform,
 )
 from transform_agent.evaluation import evaluate_acceptance
+from transform_agent.evaluation import AcceptanceIsolationError, load_sealed_acceptance
 from transform_agent.registry import EpisodeLog, PromotionRejected, SkillRegistry
 from transform_agent.router import TransformRouter
 from transform_agent.synthesis import synthesize_skill
@@ -370,6 +372,36 @@ class RegistryAndRoutingTests(unittest.TestCase):
         )
         self.assertEqual(result["passed"], 1)
         self.assertEqual(self.registry._data["versions"], {})
+
+    def test_acceptance_loader_requires_external_immutable_sha_manifest(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            cases = root / "cases.json"
+            manifest = root / "manifest.json"
+            raw = json.dumps([{"input": "[]", "format": "json", "expected": []}]).encode()
+            cases.write_bytes(raw)
+            manifest.write_text(
+                json.dumps(
+                    {
+                        "immutable": True,
+                        "feedback_allowed": False,
+                        "sha256": hashlib.sha256(raw).hexdigest(),
+                    }
+                ),
+                encoding="utf-8",
+            )
+            loaded = load_sealed_acceptance(cases, manifest)
+            self.assertEqual(len(loaded), 1)
+
+            cases.write_text("[]", encoding="utf-8")
+            with self.assertRaises(AcceptanceIsolationError):
+                load_sealed_acceptance(cases, manifest)
+
+    def test_acceptance_loader_rejects_repository_files(self) -> None:
+        in_repo = Path("examples/pairs.synthetic.json")
+        manifest = Path("/tmp/acceptance-manifest.json")
+        with self.assertRaises(AcceptanceIsolationError):
+            load_sealed_acceptance(in_repo, manifest)
 
     def test_external_adapter_is_disabled_budgeted_and_synthetic_only(self) -> None:
         disabled = ExternalModelAdapter()

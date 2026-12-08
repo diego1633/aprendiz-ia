@@ -13,7 +13,11 @@ from .adapters import FallbackAdapter, customer_reference_transform
 from .benchmark import benchmark_batch
 from .demo import DEFAULT_SKILL_PATH, load_skill, run_demo
 from .dsl import MAX_INPUT_BYTES, MAX_SKILL_BYTES, TransformError, unique_json_object
-from .evaluation import evaluate_acceptance
+from .evaluation import (
+    AcceptanceIsolationError,
+    evaluate_acceptance,
+    load_sealed_acceptance,
+)
 from .metrics import measure_development
 from .registry import EpisodeLog, PromotionRejected, SkillRegistry
 from .router import TransformRouter
@@ -35,6 +39,7 @@ def main() -> int:
     )
     acceptance.add_argument("--cases", required=True, type=Path)
     acceptance.add_argument("--skill", type=Path, default=DEFAULT_SKILL_PATH)
+    acceptance.add_argument("--manifest", type=Path)
     add_candidate = commands.add_parser("add-candidate", help="register a skill version")
     add_candidate.add_argument("--skill", type=Path, default=DEFAULT_SKILL_PATH)
     add_candidate.add_argument("--registry", type=Path, default=DEFAULT_REGISTRY_PATH)
@@ -90,7 +95,10 @@ def main() -> int:
             print(json.dumps(result, indent=2))
             return 0
         if args.command == "evaluate-acceptance":
-            cases = _read_json(args.cases, 10_000_000)
+            if args.manifest is not None:
+                cases = load_sealed_acceptance(args.cases, args.manifest)
+            else:
+                cases = _read_json(args.cases, 10_000_000)
             result = evaluate_acceptance(load_skill(args.skill), cases)
             print(json.dumps(result, indent=2))
             return 0
@@ -158,7 +166,7 @@ def main() -> int:
     except PromotionRejected as exc:
         print(f"promotion rejected: {exc}", file=sys.stderr)
         return 1
-    except (OSError, ValueError, KeyError, json.JSONDecodeError, TransformError) as exc:
+    except (OSError, ValueError, KeyError, json.JSONDecodeError, TransformError, AcceptanceIsolationError) as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 1
     return 2
