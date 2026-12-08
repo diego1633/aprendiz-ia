@@ -1,0 +1,80 @@
+{
+  "id": "customer-normalizer",
+  "version": "1.0.0",
+  "source": "synthetic-demo",
+  "contract": {
+    "allowed_input_fields": [
+      "id",
+      "full_name",
+      "email",
+      "joined",
+      "amount",
+      "state"
+    ],
+    "output_schema": {
+      "customer_id": "string",
+      "name": "string",
+      "email": "string",
+      "signup_date": "date",
+      "amount": "number",
+      "status": "string"
+    }
+  },
+  "operations": [
+    { "op": "rename", "from": "id", "to": "customer_id" },
+    { "op": "rename", "from": "full_name", "to": "name" },
+    { "op": "normalize_text", "field": "name" },
+    { "op": "normalize_text", "field": "email", "lower": true },
+    {
+      "op": "parse_date",
+      "field": "joined",
+      "formats": ["%Y-%m-%d", "%m/%d/%Y"]
+    },
+    { "op": "rename", "from": "joined", "to": "signup_date" },
+    { "op": "cast_number", "field": "amount", "min": 0, "max": 1000000 },
+    {
+      "op": "mapping",
+      "field": "state",
+      "values": {
+        "new": "new",
+        "qualified": "qualified",
+        "active": "active",
+        "inactive": "inactive"
+      }
+    },
+    { "op": "rename", "from": "state", "to": "status" },
+    { "op": "validate_range", "field": "amount", "min": 0, "max": 1000000 }
+  ],
+  "development_cases": [
+    {
+      "name": "json-synthetic",
+      "format": "json",
+      "input": "[{\"id\":\"C-1\",\"full_name\":\"  Ada   Lovelace \",\"email\":\"ADA@EXAMPLE.TEST\",\"joined\":\"2025-01-02\",\"amount\":\"12.50\",\"state\":\"ACTIVE\"}]",
+      "expected": [
+        {
+          "customer_id": "C-1",
+          "name": "Ada Lovelace",
+          "email": "ada@example.test",
+          "signup_date": "2025-01-02",
+          "amount": 12.5,
+          "status": "active"
+        }
+      ]
+    },
+    {
+      "name": "csv-date-synthetic",
+      "format": "csv",
+      "input": "id,full_name,email,joined,amount,state\nC-2,Grace Hopper,grace@example.test,01/03/2025,0,new\n",
+      "expected": [
+        {
+          "customer_id": "C-2",
+          "name": "Grace Hopper",
+          "email": "grace@example.test",
+          "signup_date": "2025-01-03",
+          "amount": 0.0,
+          "status": "new"
+        }
+      ]
+    }
+  ]
+}

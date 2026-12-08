@@ -1,0 +1,9 @@
+{
+  "source": "external-controlled-corpus",
+  "location": "outside-repository",
+  "immutable": true,
+  "isolated": true,
+  "feedback_allowed": false,
+  "case_limit": 1000,
+  "command": "python -m transform_agent evaluate-acceptance --cases ACCEPTANCE_CASES_PATH --skill examples/customer_normalizer.v1.json"
+}

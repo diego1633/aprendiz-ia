@@ -1,0 +1,16 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "local-transform-agent"
+version = "0.1.0"
+description = "Offline-first deterministic JSON/CSV transformation skills"
+requires-python = ">=3.9"
+dependencies = []
+
+[project.scripts]
+transform-agent = "transform_agent.cli:main"
+
+[tool.setuptools]
+packages = ["transform_agent"]
