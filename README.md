@@ -168,6 +168,60 @@ running container:
 docker compose restart
 ```
 
+## Access from this Mac
+
+The container publishes only `127.0.0.1:8787` on the VPS. Open an SSH tunnel:
+
+```sh
+ssh -N -L 8787:127.0.0.1:8787 vps
+```
+
+Keep that process running, then use another terminal on the Mac:
+
+```sh
+curl -fsS http://127.0.0.1:8787/health
+```
+
+For an authenticated synthetic POST, keep the bearer token only in the
+`TRANSFORM_AGENT_TOKEN` environment variable and do not paste it into shell
+history or source files:
+
+```sh
+export TRANSFORM_AGENT_TOKEN="the-token-configured-on-the-vps"
+python - <<'PY'
+import json
+import os
+import urllib.request
+
+payload = json.dumps([
+    {
+        "id": "C-MAC",
+        "full_name": " Ada Lovelace ",
+        "email": "ADA@EXAMPLE.TEST",
+        "joined": "2025-01-02",
+        "amount": "12.50",
+        "state": "ACTIVE",
+    }
+])
+request = urllib.request.Request(
+    "http://127.0.0.1:8787/transform",
+    data=json.dumps({
+        "payload": payload,
+        "format": "json",
+        "skill_id": "customer-normalizer",
+        "task_id": "mac-access",
+    }).encode(),
+    headers={
+        "Authorization": "Bearer " + os.environ["TRANSFORM_AGENT_TOKEN"],
+        "X-Synthetic-Only": "true",
+        "Content-Type": "application/json",
+    },
+    method="POST",
+)
+print(urllib.request.urlopen(request, timeout=10).read().decode())
+PY
+```
+
 SQLite persistence and fallback-rate quarantine are implemented in
 `transform_agent/storage.py` and `transform_agent/health.py`. The JSON registry
 remains the CLI default; production deployments should adapt their process
