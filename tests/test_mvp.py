@@ -364,6 +364,10 @@ class BenchmarkAndLocalModelTests(unittest.TestCase):
     def test_benchmark_returns_multiple_metrics_for_one_batch(self) -> None:
         result = benchmark_batch(record_count=10, repetitions=2, rounds=3)
         self.assertEqual(result["record_count"], 10)
+        self.assertEqual(result["benchmark_version"], "1")
+        self.assertIn("platform", result["environment"])
+        self.assertIn("python", result["environment"])
+        self.assertIn("git_commit", result["environment"])
         self.assertEqual(result["candidate_quality"], 1.0)
         self.assertGreater(result["candidate_median_ms"], 0)
         self.assertGreater(result["baseline_median_ms"], 0)

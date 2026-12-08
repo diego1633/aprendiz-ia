@@ -3,8 +3,12 @@
 from __future__ import annotations
 
 import json
+import platform
+import subprocess
 import statistics
+import sys
 import time
+from pathlib import Path
 from typing import Any, Callable
 
 from .adapters import customer_reference_transform
@@ -58,6 +62,14 @@ def benchmark_batch(
     candidate_ms = statistics.median(candidate_samples)
     baseline_ms = statistics.median(baseline_samples)
     return {
+        "benchmark_version": "1",
+        "environment": {
+            "platform": platform.platform(),
+            "machine": platform.machine(),
+            "processor": platform.processor(),
+            "python": sys.version.split()[0],
+            "git_commit": _git_commit(),
+        },
         "record_count": record_count,
         "repetitions": repetitions,
         "rounds": rounds,
@@ -74,3 +86,16 @@ def _round(fn: Callable[[], Any], repetitions: int) -> float:
     for _ in range(repetitions):
         fn()
     return (time.perf_counter() - started) * 1000 / repetitions
+
+
+def _git_commit() -> str:
+    try:
+        root = Path(__file__).resolve().parent.parent
+        return subprocess.check_output(
+            ["git", "-C", str(root), "rev-parse", "HEAD"],
+            stderr=subprocess.DEVNULL,
+            text=True,
+            timeout=2,
+        ).strip()
+    except (OSError, subprocess.SubprocessError):
+        return "unknown"
