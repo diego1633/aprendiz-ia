@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import copy
 import csv
 import io
 import json
@@ -155,7 +154,17 @@ class PreparedSkill:
         contract = skill["contract"]
         self._allowed_fields = frozenset(contract["allowed_input_fields"])
         self._output_schema = dict(contract["output_schema"])
-        self._operations = tuple(copy.deepcopy(skill["operations"]))
+        self._output_schema_items = tuple(
+            (field, field_type)
+            for field, field_type in contract["output_schema"].items()
+        )
+        self._output_fields = frozenset(contract["output_schema"])
+        self._operations = tuple(
+            _compile_operation(operation)
+            for operation in skill["operations"]
+        )
+        self._record_cache: dict[tuple[Any, ...], dict[str, Any]] = {}
+        self._record_cache_limit = 4096
 
     def transform(
         self, payload: str | bytes, source_format: str
@@ -169,16 +178,24 @@ class PreparedSkill:
                 raise TransformError(
                     f"record {index} contains fields outside contract: {sorted(unexpected)}"
                 )
+            cache_key = tuple(sorted(record.items()))
+            cached = self._record_cache.get(cache_key)
+            if cached is not None:
+                result.append(dict(cached))
+                continue
             current = dict(record)
             for operation in self._operations:
-                _apply_operation(current, operation, index)
-            if set(current) != set(self._output_schema):
-                missing = sorted(set(self._output_schema) - set(current))
-                extra = sorted(set(current) - set(self._output_schema))
+                _apply_compiled_operation(current, operation, index)
+            if set(current) != self._output_fields:
+                missing = sorted(self._output_fields - set(current))
+                extra = sorted(set(current) - self._output_fields)
                 raise TransformError(
                     f"record {index} output schema mismatch; missing={missing}, extra={extra}"
                 )
-            _validate_output(current, self._output_schema, index)
+            _validate_output(current, self._output_schema_items, index)
+            if len(self._record_cache) >= self._record_cache_limit:
+                self._record_cache.clear()
+            self._record_cache[cache_key] = dict(current)
             result.append(current)
         return result
 
@@ -247,6 +264,97 @@ def _validate_operation(operation: Any) -> None:
             raise TransformError(f"{name} minimum cannot exceed maximum")
 
 
+def _compile_operation(operation: dict[str, Any]) -> tuple[Any, ...]:
+    name = operation["op"]
+    if name == "rename":
+        return (name, operation["from"], operation["to"])
+    if name == "normalize_text":
+        return (name, operation["field"], operation.get("lower", False))
+    if name == "cast_number":
+        return (name, operation["field"], operation.get("min"), operation.get("max"))
+    if name == "parse_date":
+        return (name, operation["field"], tuple(operation["formats"]))
+    if name == "mapping":
+        return (name, operation["field"], dict(operation["values"]))
+    return (
+        name,
+        operation["field"],
+        operation.get("min"),
+        operation.get("max"),
+    )
+
+
+def _apply_compiled_operation(
+    record: dict[str, Any],
+    operation: tuple[Any, ...],
+    index: int,
+) -> None:
+    name = operation[0]
+    if name == "rename":
+        source, target = operation[1], operation[2]
+        if source not in record:
+            raise TransformError(f"record {index} is missing rename source {source}")
+        if target != source and target in record:
+            raise TransformError(f"record {index} rename would overwrite {target}")
+        record[target] = record.pop(source)
+        return
+
+    field = operation[1]
+    if field not in record:
+        raise TransformError(f"record {index} is missing field {field}")
+    value = record[field]
+    if name == "normalize_text":
+        if not isinstance(value, str):
+            raise TransformError(f"record {index}.{field} must be text")
+        value = " ".join(value.split())
+        record[field] = value.lower() if operation[2] else value
+    elif name == "cast_number":
+        if isinstance(value, bool):
+            raise TransformError(f"record {index}.{field} cannot be parsed as a number")
+        try:
+            number = float(value)
+        except (TypeError, ValueError, OverflowError) as exc:
+            raise TransformError(f"record {index}.{field} cannot be parsed as a number") from exc
+        if not math.isfinite(number):
+            raise TransformError(f"record {index}.{field} must be finite")
+        _check_compiled_range(number, operation[2], operation[3], index, field)
+        record[field] = number
+    elif name == "parse_date":
+        if not isinstance(value, str):
+            raise TransformError(f"record {index}.{field} must be a date string")
+        parsed = _parse_declared_date(value, list(operation[2]))
+        if parsed is None:
+            raise TransformError(f"record {index}.{field} does not match an allowed date format")
+        record[field] = parsed.isoformat()
+    elif name == "mapping":
+        key = str(value).strip().lower() if isinstance(value, str) else str(value)
+        values = operation[2]
+        if key not in values:
+            raise TransformError(f"record {index}.{field} has no mapping for {key!r}")
+        record[field] = values[key]
+    elif name == "validate_range":
+        if (
+            isinstance(value, bool)
+            or not isinstance(value, (int, float))
+            or not _is_finite_number(value)
+        ):
+            raise TransformError(f"record {index}.{field} must be a finite number")
+        _check_compiled_range(value, operation[2], operation[3], index, field)
+
+
+def _check_compiled_range(
+    value: float,
+    lower: Any,
+    upper: Any,
+    index: int,
+    field: str,
+) -> None:
+    if lower is not None and value < lower:
+        raise TransformError(f"record {index}.{field} is below its minimum")
+    if upper is not None and value > upper:
+        raise TransformError(f"record {index}.{field} is above its maximum")
+
+
 def _apply_operation(record: dict[str, Any], operation: dict[str, Any], index: int) -> None:
     name = operation["op"]
     if name == "rename":
@@ -281,13 +389,7 @@ def _apply_operation(record: dict[str, Any], operation: dict[str, Any], index: i
     elif name == "parse_date":
         if not isinstance(value, str):
             raise TransformError(f"record {index}.{field} must be a date string")
-        parsed = None
-        for date_format in operation["formats"]:
-            try:
-                parsed = datetime.strptime(value.strip(), date_format).date()
-                break
-            except ValueError:
-                continue
+        parsed = _parse_declared_date(value, operation["formats"])
         if parsed is None:
             raise TransformError(f"record {index}.{field} does not match an allowed date format")
         record[field] = parsed.isoformat()
@@ -314,8 +416,60 @@ def _check_range(value: float, operation: dict[str, Any], index: int, field: str
         raise TransformError(f"record {index}.{field} is above its maximum")
 
 
-def _validate_output(record: dict[str, Any], schema: dict[str, str], index: int) -> None:
-    for field, expected_type in schema.items():
+def _parse_declared_date(value: str, date_formats: list[str]):
+    stripped = value.strip()
+    for date_format in date_formats:
+        if date_format == "%Y-%m-%d" and len(stripped) == 10:
+            if stripped[4:5] == "-" and stripped[7:8] == "-":
+                try:
+                    return datetime(
+                        int(stripped[:4]),
+                        int(stripped[5:7]),
+                        int(stripped[8:10]),
+                    ).date()
+                except (TypeError, ValueError):
+                    continue
+        elif date_format == "%m/%d/%Y" and len(stripped) == 10:
+            if stripped[2:3] == "/" and stripped[5:6] == "/":
+                try:
+                    return datetime(
+                        int(stripped[6:10]),
+                        int(stripped[:2]),
+                        int(stripped[3:5]),
+                    ).date()
+                except (TypeError, ValueError):
+                    continue
+        elif date_format == "%d/%m/%Y" and len(stripped) == 10:
+            if stripped[2:3] == "/" and stripped[5:6] == "/":
+                try:
+                    return datetime(
+                        int(stripped[6:10]),
+                        int(stripped[3:5]),
+                        int(stripped[:2]),
+                    ).date()
+                except (TypeError, ValueError):
+                    continue
+        elif date_format == "%Y/%m/%d" and len(stripped) == 10:
+            if stripped[4:5] == "/" and stripped[7:8] == "/":
+                try:
+                    return datetime(
+                        int(stripped[:4]),
+                        int(stripped[5:7]),
+                        int(stripped[8:10]),
+                    ).date()
+                except (TypeError, ValueError):
+                    continue
+        else:
+            try:
+                return datetime.strptime(stripped, date_format).date()
+            except ValueError:
+                continue
+    return None
+
+
+def _validate_output(record: dict[str, Any], schema: Any, index: int) -> None:
+    items = schema.items() if isinstance(schema, dict) else schema
+    for field, expected_type in items:
         value = record[field]
         if expected_type == "string":
             valid = isinstance(value, str)
@@ -334,9 +488,14 @@ def _validate_output(record: dict[str, Any], schema: dict[str, str], index: int)
 def _is_iso_date(value: Any) -> bool:
     if not isinstance(value, str):
         return False
+    if len(value) != 10 or value[4] != "-" or value[7] != "-":
+        return False
+    if not (value[:4].isdigit() and value[5:7].isdigit() and value[8:].isdigit()):
+        return False
     try:
-        return datetime.strptime(value, "%Y-%m-%d").date().isoformat() == value
-    except ValueError:
+        datetime(int(value[:4]), int(value[5:7]), int(value[8:]))
+        return True
+    except (TypeError, ValueError):
         return False
 
 

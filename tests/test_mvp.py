@@ -78,6 +78,14 @@ class TransformTests(unittest.TestCase):
         self.skill["operations"][0]["to"] = "changed"
         self.assertEqual(prepared.transform(input_record(), "json"), expected)
 
+    def test_prepared_skill_cache_is_bounded_and_copies_results(self) -> None:
+        prepared = PreparedSkill(self.skill)
+        first = prepared.transform(input_record(), "json")
+        second = prepared.transform(input_record(), "json")
+        first[0]["name"] = "mutated"
+        self.assertEqual(second[0]["name"], "Ada Lovelace")
+        self.assertLessEqual(len(prepared._record_cache), prepared._record_cache_limit)
+
     def test_rejects_malformed_and_oversized_input(self) -> None:
         with self.assertRaises(TransformError):
             transform('{"not":"an array"}', "json", self.skill)
@@ -258,6 +266,20 @@ class RegistryAndRoutingTests(unittest.TestCase):
         self.assertEqual(
             self.registry.get_version(self.skill["id"], self.skill["version"])["state"],
             "active",
+        )
+
+    def test_promotion_accepts_cache_benefit(self) -> None:
+        self.registry.add_candidate(self.skill)
+        metrics = promotion_metrics(
+            candidate_latency_ms=1.0,
+            baseline_latency_ms=2.0,
+        )
+        self.registry.promote(
+            self.skill["id"], self.skill["version"], metrics
+        )
+        self.assertEqual(
+            self.registry.get_active(self.skill["id"])["version"],
+            self.skill["version"],
         )
 
     def test_successful_skill_routes_and_failed_skill_uses_fallback(self) -> None:
