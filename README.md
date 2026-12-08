@@ -98,6 +98,21 @@ the router. The command emits aggregate scores only and limits the run to 1,000
 cases. `examples/acceptance.external.json` documents the external-corpus contract;
 it does not contain or embed the secret dataset.
 
+For a sealed external corpus, pass both the cases and an external manifest:
+
+```sh
+python -m transform_agent evaluate-acceptance \
+  --cases /secure/location/acceptance.cases.json \
+  --manifest /secure/location/acceptance.manifest.json \
+  --skill examples/customer_normalizer.v1.json
+```
+
+The manifest must set `"immutable": true`, `"feedback_allowed": false`, and a
+64-character SHA-256 of the exact cases file. The loader rejects repository-
+located cases/manifests, hash mismatches, oversized suites, and malformed
+metadata. Evaluation never writes registry, episode, skill, routing, or
+calibration state.
+
 ## External models and data boundaries
 
 An external-model adapter is an interface stub, disabled by default. It checks
