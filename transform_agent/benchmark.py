@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import os
 import platform
 import subprocess
 import statistics
@@ -89,6 +90,9 @@ def _round(fn: Callable[[], Any], repetitions: int) -> float:
 
 
 def _git_commit() -> str:
+    deployment_commit = os.environ.get("TRANSFORM_AGENT_COMMIT")
+    if deployment_commit:
+        return deployment_commit.strip() or "unknown"
     try:
         root = Path(__file__).resolve().parent.parent
         return subprocess.check_output(

@@ -2,9 +2,11 @@ from __future__ import annotations
 
 import copy
 import json
+import os
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 from transform_agent.adapters import (
     ExternalModelAdapter,
@@ -362,12 +364,17 @@ class RegistryAndRoutingTests(unittest.TestCase):
 
 class BenchmarkAndLocalModelTests(unittest.TestCase):
     def test_benchmark_returns_multiple_metrics_for_one_batch(self) -> None:
-        result = benchmark_batch(record_count=10, repetitions=2, rounds=3)
+        with patch.dict(os.environ, {"TRANSFORM_AGENT_COMMIT": "cb247d3e708e9ada0c20d41cb3b54439ccd8c35c"}):
+            result = benchmark_batch(record_count=10, repetitions=2, rounds=3)
         self.assertEqual(result["record_count"], 10)
         self.assertEqual(result["benchmark_version"], "1")
         self.assertIn("platform", result["environment"])
         self.assertIn("python", result["environment"])
         self.assertIn("git_commit", result["environment"])
+        self.assertEqual(
+            result["environment"]["git_commit"],
+            "cb247d3e708e9ada0c20d41cb3b54439ccd8c35c",
+        )
         self.assertEqual(result["candidate_quality"], 1.0)
         self.assertGreater(result["candidate_median_ms"], 0)
         self.assertGreater(result["baseline_median_ms"], 0)
