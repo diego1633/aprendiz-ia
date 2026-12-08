@@ -6,6 +6,9 @@ import json
 import os
 import tempfile
 import unittest
+import threading
+import urllib.request
+import urllib.error
 from pathlib import Path
 from unittest.mock import patch
 
@@ -29,8 +32,11 @@ from transform_agent.evaluation import AcceptanceIsolationError, load_sealed_acc
 from transform_agent.registry import EpisodeLog, PromotionRejected, SkillRegistry
 from transform_agent.router import TransformRouter
 from transform_agent.synthesis import synthesize_skill
-from transform_agent.benchmark import benchmark_batch
+from transform_agent.benchmark import benchmark_batch, http_load_test
 from transform_agent.local_model import LocalGemmaAdapter, LocalModelUnavailableError
+from transform_agent.health import FallbackWatchdog
+from transform_agent.storage import ProductionStore
+from transform_agent.server import serve
 
 
 def input_record(*, status: str = "active", amount: str = "12.5") -> str:
@@ -417,6 +423,15 @@ class RegistryAndRoutingTests(unittest.TestCase):
 
 
 class BenchmarkAndLocalModelTests(unittest.TestCase):
+    def test_http_load_test_rejects_external_urls(self) -> None:
+        with self.assertRaises(ValueError):
+            http_load_test(
+                url="https://example.com",
+                token="x" * 32,
+                skill_id="customer-normalizer",
+                requests=1,
+                concurrency=1,
+            )
     def test_benchmark_returns_multiple_metrics_for_one_batch(self) -> None:
         with patch.dict(os.environ, {"TRANSFORM_AGENT_COMMIT": "cb247d3e708e9ada0c20d41cb3b54439ccd8c35c"}):
             result = benchmark_batch(record_count=10, repetitions=2, rounds=3)
@@ -454,6 +469,171 @@ class BenchmarkAndLocalModelTests(unittest.TestCase):
             )
             with self.assertRaises(LocalModelUnavailableError):
                 enabled.complete("synthetic", synthetic_only=True)
+
+
+class ProductionTests(unittest.TestCase):
+    def test_production_store_persists_active_skill_and_episode(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            store = ProductionStore(Path(directory) / "production.sqlite")
+            skill = load_skill()
+            store.add_candidate(skill)
+            store.activate(skill["id"], skill["version"], {"candidate_quality": 1.0})
+            self.assertEqual(store.get_active(skill["id"])["version"], skill["version"])
+            store.record_episode(
+                timestamp="2026-12-08T00:00:00Z",
+                task_id="test",
+                source_format="json",
+                input_sha256="a" * 64,
+                route="skill",
+                outcome="success",
+                synthetic=True,
+            )
+            counts = store.episode_counts()
+            self.assertEqual(counts["routes"]["skill"], 1)
+            store.quarantine(skill["id"], skill["version"])
+            self.assertIsNone(store.get_active(skill["id"]))
+            store.close()
+
+    def test_watchdog_quarantines_after_fallback_rate(self) -> None:
+        quarantined = []
+        watchdog = FallbackWatchdog(
+            lambda skill_id, version: quarantined.append((skill_id, version)),
+            window_size=10,
+            fallback_limit=0.05,
+        )
+        activated = False
+        for index in range(10):
+            activated = watchdog.observe(
+                skill_id="customer-normalizer",
+                version="1.0.0",
+                used_fallback=index < 6,
+            )
+        self.assertTrue(activated)
+        self.assertEqual(
+            quarantined,
+            [("customer-normalizer", "1.0.0")],
+        )
+
+    def test_router_integrates_fallback_watchdog(self) -> None:
+        skill = load_skill()
+        registry = SkillRegistry()
+        registry.add_candidate(skill)
+        registry.promote(
+            skill["id"],
+            skill["version"],
+            {
+                "candidate_quality": 1.0,
+                "baseline_quality": 1.0,
+                "candidate_latency_ms": 1.0,
+                "baseline_latency_ms": 2.0,
+            },
+        )
+        quarantined = []
+        watchdog = FallbackWatchdog(
+            lambda skill_id, version: (
+                registry.quarantine(skill_id, version),
+                quarantined.append((skill_id, version)),
+            ),
+            window_size=10,
+            fallback_limit=0.05,
+        )
+        router = TransformRouter(
+            registry,
+            FallbackAdapter(customer_reference_transform),
+            fallback_watchdog=watchdog,
+        )
+        # The fallback is triggered by contract/skill execution errors.
+        payload = json.loads(input_record())
+        payload[0]["outside_contract"] = "value"
+        payload = json.dumps(payload)
+        for _ in range(10):
+            try:
+                router.route(
+                    payload,
+                    "json",
+                    skill_id=skill["id"],
+                    task_id="watchdog-test",
+                    synthetic=True,
+                )
+            except TransformError:
+                pass
+        self.assertEqual(
+            quarantined,
+            [("customer-normalizer", "1.0.0")],
+        )
+
+    def test_health_and_authenticated_synthetic_http_server(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            registry_path = Path(directory) / "registry.json"
+            episodes_path = Path(directory) / "episodes.jsonl"
+            registry = SkillRegistry(registry_path)
+            skill = load_skill()
+            registry.add_candidate(skill)
+            registry.promote(
+                skill["id"],
+                skill["version"],
+                {
+                    "candidate_quality": 1.0,
+                    "baseline_quality": 1.0,
+                    "candidate_latency_ms": 1.0,
+                    "baseline_latency_ms": 2.0,
+                },
+            )
+            router = TransformRouter(
+                registry,
+                FallbackAdapter(customer_reference_transform),
+                EpisodeLog(episodes_path),
+            )
+            token = "x" * 32
+            server = __import__(
+                "transform_agent.server",
+                fromlist=["make_handler"],
+            ).make_handler
+            http_server = __import__(
+                "transform_agent.server",
+                fromlist=["TransformServer"],
+            ).TransformServer(("127.0.0.1", 0), server(router, token))
+            thread = threading.Thread(target=http_server.serve_forever)
+            thread.daemon = True
+            thread.start()
+            base = f"http://127.0.0.1:{http_server.server_address[1]}"
+            try:
+                with urllib.request.urlopen(base + "/health", timeout=2) as response:
+                    health = json.loads(response.read())
+                self.assertEqual(health["status"], "ok")
+                request = urllib.request.Request(
+                    base + "/transform",
+                    data=json.dumps(
+                        {
+                            "payload": input_record(),
+                            "format": "json",
+                            "skill_id": skill["id"],
+                            "task_id": "http-test",
+                        }
+                    ).encode(),
+                    headers={
+                        "Authorization": "Bearer " + token,
+                        "X-Synthetic-Only": "true",
+                        "Content-Type": "application/json",
+                    },
+                    method="POST",
+                )
+                with urllib.request.urlopen(request, timeout=2) as response:
+                    result = json.loads(response.read())
+                self.assertEqual(result["route"], "skill")
+                load = http_load_test(
+                    url=base,
+                    token=token,
+                    skill_id=skill["id"],
+                    requests=5,
+                    concurrency=2,
+                )
+                self.assertEqual(load["successful"], 5)
+                self.assertEqual(load["failures"], 0)
+            finally:
+                http_server.shutdown()
+                http_server.server_close()
+                thread.join(timeout=2)
 
 
 if __name__ == "__main__":

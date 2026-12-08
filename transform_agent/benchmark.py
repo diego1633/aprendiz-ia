@@ -9,6 +9,9 @@ import subprocess
 import statistics
 import sys
 import time
+import urllib.request
+import urllib.error
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Any, Callable
 
@@ -91,6 +94,96 @@ def _round(fn: Callable[[], Any], repetitions: int) -> float:
     for _ in range(repetitions):
         fn()
     return (time.perf_counter() - started) * 1000 / repetitions
+
+
+def http_load_test(
+    *,
+    url: str,
+    token: str,
+    skill_id: str,
+    requests: int = 100,
+    concurrency: int = 4,
+) -> dict[str, Any]:
+    if not url.startswith("http://127.0.0.1") and not url.startswith("http://localhost"):
+        raise ValueError("load-test URL must be loopback-only")
+    if len(token) < 32:
+        raise ValueError("token must be at least 32 characters")
+    if requests < 1 or requests > 10000:
+        raise ValueError("requests must be between 1 and 10000")
+    if concurrency < 1 or concurrency > 64:
+        raise ValueError("concurrency must be between 1 and 64")
+    payload = json.dumps(
+        [
+            {
+                "id": "C-SYNTH",
+                "full_name": " Ada Lovelace ",
+                "email": "ADA@EXAMPLE.TEST",
+                "joined": "2025-01-02",
+                "amount": "12.50",
+                "state": "ACTIVE",
+            }
+        ]
+    )
+    body = json.dumps(
+        {
+            "payload": payload,
+            "format": "json",
+            "skill_id": skill_id,
+            "task_id": "synthetic-load",
+        }
+    ).encode("utf-8")
+
+    latencies = []
+    failures = 0
+    http_statuses: dict[str, int] = {}
+
+    def send_one(_: int) -> None:
+        nonlocal failures
+        request = urllib.request.Request(
+            url.rstrip("/") + "/transform",
+            data=body,
+            headers={
+                "Authorization": "Bearer " + token,
+                "X-Synthetic-Only": "true",
+                "Content-Type": "application/json",
+            },
+            method="POST",
+        )
+        started = time.perf_counter()
+        last_error = None
+        for attempt in range(2):
+            try:
+                with urllib.request.urlopen(request, timeout=10) as response:
+                    response.read()
+                latencies.append((time.perf_counter() - started) * 1000)
+                return
+            except urllib.error.HTTPError as exc:
+                last_error = exc
+                key = str(exc.code)
+                http_statuses[key] = http_statuses.get(key, 0) + 1
+                if exc.code >= 500:
+                    continue
+                break
+            except (OSError, urllib.error.URLError) as exc:
+                last_error = exc
+                continue
+        failures += 1
+
+    started = time.perf_counter()
+    with ThreadPoolExecutor(max_workers=concurrency) as executor:
+        list(executor.map(send_one, range(requests)))
+    elapsed = time.perf_counter() - started
+    return {
+        "requests": requests,
+        "concurrency": concurrency,
+        "successful": len(latencies),
+        "failures": failures,
+        "http_statuses": http_statuses,
+        "elapsed_seconds": elapsed,
+        "requests_per_second": requests / elapsed if elapsed > 0 else 0,
+        "median_latency_ms": statistics.median(latencies) if latencies else 0,
+        "synthetic_only": True,
+    }
 
 
 def _git_commit() -> str:
