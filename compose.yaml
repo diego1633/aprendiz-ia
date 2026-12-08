@@ -7,8 +7,11 @@ services:
     ports:
       - "127.0.0.1:8787:8787"
     read_only: true
-    tmpfs:
-      - /tmp/transform-agent:rw,nosuid,nodev,mode=0777
+    volumes:
+      - transform-agent-state:/tmp/transform-agent
     security_opt:
       - no-new-privileges:true
     restart: "no"
+
+volumes:
+  transform-agent-state:
