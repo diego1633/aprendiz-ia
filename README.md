@@ -54,6 +54,20 @@ measured benefit. Rollback can target only a version that was previously
 promoted. The acceptance command is separate and does not change registry or
 router state.
 
+## Benchmark contract
+
+The benchmark command reports candidate and baseline medians for synthetic
+batches of 1, 50, 500, and 1,000 records. A promotion is supported only when:
+
+- development tests are all approved,
+- candidate quality is at least baseline quality minus the configured
+  tolerance,
+- candidate latency or cost is at least 1% lower than baseline,
+- the result remains reproducible across repeated alternating benchmark runs.
+
+Benchmark output is operational evidence, not an acceptance suite. Do not use
+acceptance-corpus scores or contents to tune synthesis, routing, or repair.
+
 ## Design
 
 - `transform_agent/dsl.py` accepts only `rename`, `normalize_text`,
